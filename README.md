@@ -1,44 +1,47 @@
 # Radar — Indian artist and release search
 
-Radar is a responsive React/Vite search workspace for discovering Indian artists and music announcements across public platforms. Choose **YouTube**, **Instagram**, **Spotify**, or optional **MusicBrainz**, enter artist/genre/community/location keywords, then open the corresponding public search results.
-
-There are no bundled/demo artist records. YouTube and Spotify open their own search pages; Instagram searches public Google-indexed Instagram pages; MusicBrainz returns live catalogue records inside Radar. External platforms do not provide Radar with a results API here, so their results are not scraped, copied or stored in the app.
+Radar is a responsive React/Vite discovery workspace for finding the latest Indian music releases and pitching promotional deals to artists and labels.
 
 ## Search providers
 
-- **YouTube:** Opens public YouTube search with artist, community, genre, location and release-announcement keywords. Review the channel/video and description manually.
-- **Instagram:** Opens Google Search restricted to `site:instagram.com`, including release keywords and Google's documented [`after:` / `before:` date operators](https://support.google.com/websearch/answer/2466433) if a date range is entered. This only finds public, indexed pages; it cannot search private/login-only content or guarantee the post's release date.
-- **Spotify:** Opens Spotify search for artist/music keywords. It is useful for discovering artist and track pages, not social release announcements.
-- **MusicBrainz:** Optional direct catalogue search, returning community-maintained artist records, tags, area/country, catalogue URL and any linked social profiles. MusicBrainz does not provide complete release announcements, follower counts or contact details.
+### Popular in India · Live in-app song lists
+- **All Indian Sources · Live (default):** Queries Indian Record Labels (YouTube RSS), JioSaavn India, and Apple Music India in parallel, merges and deduplicates tracks, and sorts newest release date first.
+- **Indian Record Labels (YouTube RSS) · Live:** Pulls official YouTube Atom feeds from 12 Indian indie and major record labels (Azadi Records, Kalamkaar, Mass Appeal India, Indie Music Label, Desi Melodies, Universal Music India / VYRL, Zee Music Company, T-Series, Sony Music India, Saregama Music, Tips Official, Speed Records) with exact upload dates and label filtering.
+- **JioSaavn (India) · Live:** Queries JioSaavn's public Indian catalog for trending drops, new albums, and artist/song searches with label, language, and date filtering.
+- **Apple Music / iTunes (India) · Live:** Combines Apple Music India RSS charts with recent `country=IN` search sorted newest first.
+- **MusicBrainz · Live:** Searches MusicBrainz releases (`date:[from TO to]`, `primarytype`, `tag`, `area`) or Indian artist records with social links.
 
-All providers are free to search without an API key from Radar. **Follower ranges cannot filter results** on these public search pages, so check each platform profile manually. The optional date range is enabled only for Instagram's Google-indexed public pages; its operators narrow indexed post pages, not confirmed release dates. Verify the original post, date, and professional outreach contact before acting on a lead. Never treat missing data as proof that an artist has no profile or release.
+### Indian & Global Platforms · Web Search
+- **JioSaavn, Gaana, Hungama, Wynk Music:** Opens platform search or New Releases pages, plus an exact-date Google `site:` search when a date range is entered.
+- **YouTube & YouTube Music:** Builds clean queries, maps recent date ranges to YouTube's native `sp` upload-date filter (`Today`, `This week`, `This month`, `This year`), and provides an exact-date `site:youtube.com` Google link.
+- **Spotify:** Builds clean queries with Spotify's native `year:YYYY` / `year:YYYY-YYYY` search operator and an exact-date `site:open.spotify.com` Google link.
+- **Instagram, SoundCloud, Bandcamp, Deezer, Audius:** Supported for artist release-announcement discovery and global/indie catalogs.
 
-The public platform results link is the search source itself. Radar does not claim that a search-engine result is an artist's official announcement. No platform pages are scraped and no search results from YouTube, Instagram, Google or Spotify are imported into the directory.
+Every live release row also includes quick **Instagram** and **Contact / Promo** research links to help outreach teams locate the artist's social or booking route.
 
 ## Run locally
-
-Requirements: Node.js 20.19+ or 22.12+ and npm.
 
 ```bash
 npm install
 npm run dev
 ```
 
-Open the Vite URL (normally `http://localhost:5173`), create a local account, open the directory, select a provider, and click **Search live data**. The resulting **Open search results** link launches the selected public search in a new tab.
-
-Build and preview:
+Build and preview (both `dev` and `preview` mount `/api/artists` and `/api/releases`):
 
 ```bash
 npm run build
 npm run preview
 ```
 
-## MusicBrainz API
+Run tests:
 
-`GET /api/artists?query=...&community=...&niche=...&area=...` searches the MusicBrainz `country:IN` catalogue. It is implemented as a Vercel Function in `api/artists.ts` and local Vite middleware in `vite.config.ts`. Requests include an identifying `User-Agent`; transient busy/rate-limit responses are retried once. Results are capped at 100 and briefly cached by Vercel.
+```bash
+npm test
+```
 
-No YouTube, Instagram, Spotify, Google Search or AI API credentials are used. The existing public search links avoid scraping and paid search APIs. Instagram official API access is restricted; YouTube Data API requires a Google project/API key and quota. Neither offers a comprehensive unrestricted feed of all Indian artists' social release announcements.
+## Serverless APIs
 
-## Accounts and privacy
+- `GET /api/releases?provider=all-india|indian-labels|jiosaavn|itunes|musicbrainz|deezer|audius&query=...&community=...&niche=...&area=...&releaseType=...&label=...&dateFrom=...&dateTo=...`
+- `GET /api/artists?query=...&community=...&niche=...&area=...&releaseType=...&dateFrom=...&dateTo=...`
 
-Signup/login remains local to the current browser and is not production authentication. MusicBrainz responses are not persisted by Radar, and external search results stay on their respective platforms. Do not treat this as shared multi-user storage or use it to collect sensitive/private contact details. See [VERCEL.md](./VERCEL.md) for deployment notes.
+Implemented as Vercel Functions in `api/releases.ts` and `api/artists.ts`, and mounted in both Vite dev and preview modes in `vite.config.ts`. See [VERCEL.md](./VERCEL.md) for deployment steps.

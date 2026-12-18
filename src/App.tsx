@@ -6,23 +6,49 @@ import {
   ArrowRight,
   ArrowUpRight,
   Disc3,
+  Headphones,
   Instagram,
   LockKeyhole,
   Mail,
   Music2,
+  Radio,
   Search,
   ShieldCheck,
   Sparkles,
   Youtube,
 } from "lucide-react";
-import type { Artist, LocalAccount } from "./types";
-import { buildPlatformSearchUrl, type SearchProvider } from "./lib/platform-search";
+import type {
+  Artist,
+  ExternalSearchProvider,
+  LiveCatalogProvider,
+  LocalAccount,
+  MusicRelease,
+  ReleaseTypeFilter,
+  SearchProvider,
+} from "./types";
+import { INDIAN_RECORD_LABELS } from "./lib/indian-labels";
+import { buildPlatformSearch, type PlatformSearchResult } from "./lib/platform-search";
 
 const ACCOUNTS_KEY = "radar-local-accounts-v1";
 const SESSION_KEY = "radar-local-session-v1";
 
 type Screen = "home" | "auth" | "dashboard";
 type AuthMode = "login" | "signup";
+type MusicBrainzMode = "releases" | "artists";
+
+const LIVE_PROVIDERS = new Set<SearchProvider>([
+  "all-india",
+  "indian-labels",
+  "jiosaavn",
+  "itunes",
+  "musicbrainz",
+  "deezer",
+  "audius",
+]);
+
+function isLiveProvider(provider: SearchProvider): provider is LiveCatalogProvider {
+  return LIVE_PROVIDERS.has(provider);
+}
 
 function safeUrl(value: string | undefined): string | null {
   if (!value) return null;
@@ -43,6 +69,18 @@ function externalLink(value: string | undefined, label: string) {
   ) : <span className="muted-cell">—</span>;
 }
 
+function artistInstagramSearchUrl(artistName: string): string {
+  const url = new URL("https://www.google.com/search");
+  url.searchParams.set("q", `site:instagram.com "${artistName}" music`);
+  return url.href;
+}
+
+function artistPromoContactSearchUrl(artistName: string): string {
+  const url = new URL("https://www.google.com/search");
+  url.searchParams.set("q", `"${artistName}" (booking OR management OR promo OR contact OR email) India`);
+  return url.href;
+}
+
 function toBase64(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes));
 }
@@ -57,6 +95,118 @@ async function passwordDigest(password: string, salt: Uint8Array): Promise<strin
   return toBase64(new Uint8Array(bits));
 }
 
+async function fetchApiJson<T>(url: string): Promise<T> {
+  const response = await fetch(url, { headers: { Accept: "application/json" } });
+  const contentType = response.headers.get("content-type") ?? "";
+  const rawText = await response.text();
+
+  if (!contentType.includes("application/json") && rawText.trimStart().startsWith("<")) {
+    throw new Error(
+      "The API endpoint returned an HTML page instead of JSON. Start the app with 'npm run dev', 'npm run preview', or deploy with Vercel API routes enabled.",
+    );
+  }
+
+  let parsed: T & { error?: string };
+  try {
+    parsed = JSON.parse(rawText) as T & { error?: string };
+  } catch {
+    throw new Error(`Received an invalid JSON response (HTTP ${response.status}).`);
+  }
+
+  if (!response.ok) {
+    throw new Error(parsed.error ?? `Request failed (HTTP ${response.status}).`);
+  }
+
+  return parsed;
+}
+
+function isoDateDaysAgo(daysAgo: number): string {
+  const date = new Date(Date.now() - daysAgo * 86_400_000);
+  return date.toISOString().slice(0, 10);
+}
+
+function providerBehaviorNote(provider: SearchProvider, mbMode: MusicBrainzMode): string {
+  switch (provider) {
+    case "all-india":
+      return "Fetches latest Indian releases across Indian Record Labels (YouTube RSS), JioSaavn India, and Apple Music India in parallel, sorted newest first.";
+    case "indian-labels":
+      return "Live YouTube uploads directly from Indian indie & major record labels (Azadi Records, Kalamkaar, Mass Appeal India, T-Series, Zee, Sony, Saregama, Tips, Speed, VYRL, Desi Melodies) with exact upload dates.";
+    case "jiosaavn":
+      return "Live search across JioSaavn India tracks, new trending drops, and albums with artists, labels, languages, and release dates.";
+    case "itunes":
+      return "Live songs & albums from Apple Music India (IN) charts & recent search sorted newest first.";
+    case "musicbrainz":
+      return mbMode === "releases"
+        ? "Live search across MusicBrainz releases with release-date range, primary type (single/album/EP), tags, and artist origin area."
+        : "Live search across MusicBrainz Indian artist records with social links, tags, and area. Date filters narrow to artists with releases in that range.";
+    case "jiosaavn-web":
+      return "Opens JioSaavn search (or JioSaavn New Releases when query is blank), plus an exact-date Google (site:jiosaavn.com) link.";
+    case "gaana":
+      return "Opens Gaana search (or Gaana New Releases when query is blank), plus an exact-date Google (site:gaana.com) link.";
+    case "hungama":
+      return "Opens Hungama search (or Hungama New Releases when query is blank), plus an exact-date Google (site:hungama.com) link.";
+    case "wynk":
+      return "Opens Wynk Music search for Indian tracks and artists, plus an exact-date Google (site:wynk.in) link.";
+    case "youtube":
+      return "Builds a clean YouTube search URL and maps recent date ranges to YouTube's upload-date filters (Today / This week / This month / This year), plus an exact-date Google link.";
+    case "youtube-music":
+      return "Opens YouTube Music search for songs, albums, EPs, and artists, with an optional exact-date Google (site:music.youtube.com) link.";
+    case "spotify":
+      return "Opens Spotify search with clean artist/release terms and native year:YYYY-YYYY date filtering, plus an optional exact-date Google link.";
+    case "deezer":
+      return "Live search across Deezer's global catalog with hydrated album/single/EP release dates (limited Indian indie coverage compared to JioSaavn/Labels).";
+    case "audius":
+      return "Live search across Audius independent tracks with release dates, genres, creator locations, and follower counts.";
+    case "soundcloud":
+      return "Opens SoundCloud public track/album search, plus an exact-date Google (site:soundcloud.com) link when dates are selected.";
+    case "bandcamp":
+      return "Opens Bandcamp public release search, plus an exact-date Google (site:bandcamp.com) link when dates are selected.";
+    case "instagram":
+      return "Opens Google search limited to public, indexed Instagram pages with after:/before: date operators for artist announcements.";
+  }
+}
+
+function providerIcon(provider: ExternalSearchProvider) {
+  switch (provider) {
+    case "youtube":
+    case "youtube-music":
+      return <Youtube size={23} />;
+    case "instagram":
+      return <Instagram size={23} />;
+    case "soundcloud":
+      return <Radio size={23} />;
+    case "bandcamp":
+      return <Headphones size={23} />;
+    default:
+      return <Music2 size={23} />;
+  }
+}
+
+function providerDisplayTitle(provider: ExternalSearchProvider): string {
+  switch (provider) {
+    case "jiosaavn-web":
+      return "Search JioSaavn songs & new releases";
+    case "gaana":
+      return "Search Gaana songs & new releases";
+    case "hungama":
+      return "Search Hungama music & new releases";
+    case "wynk":
+      return "Search Wynk Music India";
+    case "youtube":
+      return "Search YouTube videos and channels";
+    case "youtube-music":
+      return "Search YouTube Music tracks and albums";
+    case "spotify":
+      return "Search Spotify artists and releases";
+    case "soundcloud":
+      return "Search SoundCloud tracks and albums";
+    case "bandcamp":
+      return "Search Bandcamp independent releases";
+    case "instagram":
+      return "Search public Instagram posts";
+  }
+}
+
 function App() {
   const [screen, setScreen] = useState<Screen>(() => localStorage.getItem(SESSION_KEY) ? "dashboard" : "home");
   const [authMode, setAuthMode] = useState<AuthMode>("login");
@@ -64,45 +214,89 @@ function App() {
   const [password, setPassword] = useState("");
   const [authError, setAuthError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [artists, setArtists] = useState<Artist[]>([]);
-  const [provider, setProvider] = useState<"musicbrainz" | SearchProvider>("youtube");
+
+  const [provider, setProvider] = useState<SearchProvider>("all-india");
+  const [mbMode, setMbMode] = useState<MusicBrainzMode>("releases");
+  const [labelFilter, setLabelFilter] = useState("all");
   const [query, setQuery] = useState("");
   const [community, setCommunity] = useState("");
   const [niche, setNiche] = useState("");
   const [areaFilter, setAreaFilter] = useState("");
+  const [releaseType, setReleaseType] = useState<ReleaseTypeFilter>("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
+  const [indiaFocus, setIndiaFocus] = useState(false);
+
+  const [artists, setArtists] = useState<Artist[]>([]);
+  const [releases, setReleases] = useState<MusicRelease[]>([]);
+  const [providerNote, setProviderNote] = useState("");
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState("");
   const [hasSearched, setHasSearched] = useState(false);
   const [totalMatches, setTotalMatches] = useState(0);
-  const [externalSearchUrl, setExternalSearchUrl] = useState("");
+  const [externalSearch, setExternalSearch] = useState<PlatformSearchResult | null>(null);
 
-  async function searchArtists(event?: FormEvent<HTMLFormElement>) {
+  function resetResults(nextProvider?: SearchProvider) {
+    if (nextProvider) setProvider(nextProvider);
+    setArtists([]);
+    setReleases([]);
+    setProviderNote("");
+    setExternalSearch(null);
+    setHasSearched(false);
+    setSearchError("");
+    setTotalMatches(0);
+  }
+
+  function applyDatePreset(daysAgo: number | "year" | "clear") {
+    if (daysAgo === "clear") {
+      setDateFrom("");
+      setDateTo("");
+      return;
+    }
+    const today = isoDateDaysAgo(0);
+    if (daysAgo === "year") {
+      setDateFrom(`${today.slice(0, 4)}-01-01`);
+      setDateTo(today);
+      return;
+    }
+    setDateFrom(isoDateDaysAgo(daysAgo));
+    setDateTo(today);
+  }
+
+  async function searchCatalog(event?: FormEvent<HTMLFormElement>) {
     event?.preventDefault();
-    if (provider === "instagram" && dateFrom && dateTo && dateFrom > dateTo) {
+    if (dateFrom && dateTo && dateFrom > dateTo) {
       setArtists([]);
+      setReleases([]);
       setTotalMatches(0);
-      setExternalSearchUrl("");
+      setExternalSearch(null);
       setSearchError("The start date must be on or before the end date.");
       return;
     }
+
     setSearchError("");
     setArtists([]);
+    setReleases([]);
+    setProviderNote("");
     setTotalMatches(0);
-    setExternalSearchUrl("");
+    setExternalSearch(null);
     setSearching(true);
     setHasSearched(true);
+
     try {
-      if (provider !== "musicbrainz") {
-        setExternalSearchUrl(buildPlatformSearchUrl(provider, {
-          query: query.trim(),
-          community: community.trim(),
-          niche: niche.trim(),
-          area: areaFilter.trim(),
-          dateFrom,
-          dateTo,
-        }));
+      if (!isLiveProvider(provider)) {
+        setExternalSearch(
+          buildPlatformSearch(provider, {
+            query: query.trim(),
+            community: community.trim(),
+            niche: niche.trim(),
+            area: areaFilter.trim(),
+            releaseType,
+            dateFrom,
+            dateTo,
+            indiaFocus,
+          }),
+        );
         return;
       }
 
@@ -111,15 +305,34 @@ function App() {
       if (community.trim()) params.set("community", community.trim());
       if (niche.trim()) params.set("niche", niche.trim());
       if (areaFilter.trim()) params.set("area", areaFilter.trim());
-      const response = await fetch(`/api/artists?${params.toString()}`);
-      const result = await response.json() as { artists?: Artist[]; total?: number; error?: string };
-      if (!response.ok) throw new Error(result.error ?? `Artist search failed (HTTP ${response.status}).`);
-      setArtists(result.artists ?? []);
+      if (releaseType) params.set("releaseType", releaseType);
+      if (dateFrom) params.set("dateFrom", dateFrom);
+      if (dateTo) params.set("dateTo", dateTo);
+      if ((provider === "indian-labels" || provider === "all-india") && labelFilter !== "all") {
+        params.set("label", labelFilter);
+      }
+
+      if (provider === "musicbrainz" && mbMode === "artists") {
+        const result = await fetchApiJson<{ artists?: Artist[]; total?: number }>(
+          `/api/artists?${params.toString()}`,
+        );
+        setArtists(result.artists ?? []);
+        setTotalMatches(result.total ?? 0);
+        return;
+      }
+
+      params.set("provider", provider);
+      const result = await fetchApiJson<{ releases?: MusicRelease[]; total?: number; note?: string }>(
+        `/api/releases?${params.toString()}`,
+      );
+      setReleases(result.releases ?? []);
       setTotalMatches(result.total ?? 0);
+      setProviderNote(result.note ?? "");
     } catch (error) {
       setArtists([]);
+      setReleases([]);
       setTotalMatches(0);
-      setSearchError(error instanceof Error ? error.message : "Could not load live artist records.");
+      setSearchError(error instanceof Error ? error.message : "Could not load live music records.");
     } finally {
       setSearching(false);
     }
@@ -167,6 +380,11 @@ function App() {
     setAuthError("");
     setScreen("auth");
   }
+
+  const showingArtistsTable = provider === "musicbrainz" && mbMode === "artists";
+  const showingReleasesTable = isLiveProvider(provider) && !showingArtistsTable;
+  const activeCount = showingArtistsTable ? artists.length : releases.length;
+  const supportsLabelFilter = provider === "all-india" || provider === "indian-labels";
 
   return (
     <div className="app-shell">
@@ -219,67 +437,308 @@ function App() {
           <div className="dashboard-top">
             <div>
               <button className="back-link" onClick={() => setScreen("home")}><ArrowLeft size={14} /> Back to overview</button>
-              <span className="eyebrow dashboard-eyebrow"><span className="eyebrow-dot" /> ARTIST INTELLIGENCE / INDIA</span>
-              <h1>Find your next<br /><span>collaboration.</span></h1>
-              <p>Search public music platforms for artists and release announcements.</p>
+              <span className="eyebrow dashboard-eyebrow"><span className="eyebrow-dot" /> INDIA RELEASE RADAR · PROMO &amp; A&amp;R</span>
+              <h1>Find the latest<br /><span>Indian releases.</span></h1>
+              <p>Track newly released songs across Indian record labels, JioSaavn, Apple Music India, and major streaming platforms to pitch promotional deals.</p>
             </div>
-            <div className="dashboard-counter"><span>{provider === "musicbrainz" ? "CATALOG RESULTS" : "SEARCH SOURCE"}</span><strong>{provider === "musicbrainz" ? String(artists.length).padStart(2, "0") : provider.toUpperCase()}</strong><small>{provider === "musicbrainz" ? "MusicBrainz records loaded" : "public search, opened separately"}</small></div>
+            <div className="dashboard-counter">
+              <span>{isLiveProvider(provider) ? "LIVE RELEASES" : "SEARCH SOURCE"}</span>
+              <strong>{isLiveProvider(provider) ? String(activeCount).padStart(2, "0") : provider.toUpperCase().replace("-", " ")}</strong>
+              <small>{isLiveProvider(provider) ? "live records loaded" : "public search link"}</small>
+            </div>
           </div>
 
-          <div className="prototype-notice"><span>LIVE SEARCH</span> Choose a platform to open its public search results, or search the optional MusicBrainz catalogue. No demo artist records are bundled here.</div>
+          <div className="prototype-notice">
+            <span>INDIAN MUSIC RADAR</span> Use <strong>All Indian Sources · Live</strong> or <strong>Indian Record Labels</strong> to pull the newest song releases sorted by date, then jump straight to each artist&rsquo;s Instagram or booking search to pitch promo deals.
+          </div>
+
           <section className="workspace-card">
             <div className="workspace-heading">
-              <div><h2>Search music platforms</h2><p>Choose a source and search public artist or release pages.</p></div>
+              <div><h2>Search latest Indian releases &amp; platforms</h2><p>Filter by source, record label, artist/song, genre, city/area, release type, and release date range.</p></div>
             </div>
 
-            <form className="live-search-form" onSubmit={searchArtists}>
+            <form className="live-search-form" onSubmit={searchCatalog}>
               <div className="filter-toolbar">
-                <label className="live-filter"><span>Search on</span><select aria-label="Search platform" value={provider} onChange={(event) => { setProvider(event.target.value as "musicbrainz" | SearchProvider); setArtists([]); setExternalSearchUrl(""); setHasSearched(false); setSearchError(""); }}><option value="youtube">YouTube</option><option value="instagram">Instagram · public web results</option><option value="spotify">Spotify</option><option value="musicbrainz">MusicBrainz · optional</option></select></label>
-                <label className="live-filter"><span>Artist name</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="e.g. Indian indie artist" /></label>
-                <label className="live-filter"><span>Community tag</span><input value={community} onChange={(event) => setCommunity(event.target.value)} placeholder="e.g. Indian hip-hop" /></label>
-                <label className="live-filter"><span>Niche / genre tag</span><input value={niche} onChange={(event) => setNiche(event.target.value)} placeholder="e.g. indie pop, rap" /></label>
-                <label className="live-filter"><span>City / area / state</span><input value={areaFilter} onChange={(event) => setAreaFilter(event.target.value)} placeholder="e.g. Mumbai, Maharashtra" /></label>
-                <button className="button button-orange search-submit" disabled={searching}><Search size={15} /> {searching ? "Searching…" : provider === "musicbrainz" ? "Search catalogue" : "Prepare search link"}</button>
+                <label className="live-filter">
+                  <span>Search on</span>
+                  <select
+                    aria-label="Search platform"
+                    value={provider}
+                    onChange={(event) => resetResults(event.target.value as SearchProvider)}
+                  >
+                    <optgroup label="Popular in India · Live song lists">
+                      <option value="all-india">All Indian Sources · Live (Labels + JioSaavn + Apple)</option>
+                      <option value="indian-labels">Indian Record Labels (YouTube RSS) · Live</option>
+                      <option value="jiosaavn">JioSaavn (India) · Live</option>
+                      <option value="itunes">Apple Music / iTunes (India) · Live</option>
+                      <option value="musicbrainz">MusicBrainz · Live</option>
+                    </optgroup>
+                    <optgroup label="Indian platforms · Web search">
+                      <option value="jiosaavn-web">JioSaavn · Web Search</option>
+                      <option value="gaana">Gaana · Web Search</option>
+                      <option value="hungama">Hungama · Web Search</option>
+                      <option value="wynk">Wynk Music · Web Search</option>
+                      <option value="youtube">YouTube</option>
+                      <option value="youtube-music">YouTube Music</option>
+                      <option value="spotify">Spotify</option>
+                      <option value="instagram">Instagram · Public Web</option>
+                    </optgroup>
+                    <optgroup label="Global / Indie platforms">
+                      <option value="deezer">Deezer · Live</option>
+                      <option value="audius">Audius · Live</option>
+                      <option value="soundcloud">SoundCloud · Web Search</option>
+                      <option value="bandcamp">Bandcamp · Web Search</option>
+                    </optgroup>
+                  </select>
+                </label>
+
+                {supportsLabelFilter && (
+                  <label className="live-filter">
+                    <span>Indian record label</span>
+                    <select aria-label="Indian record label" value={labelFilter} onChange={(event) => setLabelFilter(event.target.value)}>
+                      <option value="all">All Indian Labels</option>
+                      <option value="indie">Indie &amp; Hip-Hop Labels</option>
+                      <option value="major">Major Indian Labels</option>
+                      {INDIAN_RECORD_LABELS.map((label) => (
+                        <option key={label.id} value={label.id}>{label.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+
+                {provider === "musicbrainz" && (
+                  <label className="live-filter">
+                    <span>MusicBrainz view</span>
+                    <select
+                      aria-label="MusicBrainz view"
+                      value={mbMode}
+                      onChange={(event) => {
+                        setMbMode(event.target.value as MusicBrainzMode);
+                        resetResults();
+                      }}
+                    >
+                      <option value="releases">Releases (dates &amp; types)</option>
+                      <option value="artists">Artists (social links)</option>
+                    </select>
+                  </label>
+                )}
+
+                <label className="live-filter"><span>Artist or song</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Leave blank for latest, or type artist" /></label>
+                <label className="live-filter"><span>Community / language</span><input value={community} onChange={(event) => setCommunity(event.target.value)} placeholder="e.g. Hindi, Punjabi, Desi Hip-Hop" /></label>
+                <label className="live-filter"><span>Niche / genre</span><input value={niche} onChange={(event) => setNiche(event.target.value)} placeholder="e.g. indie pop, rap" /></label>
+                <label className="live-filter"><span>City / area / state</span><input value={areaFilter} onChange={(event) => setAreaFilter(event.target.value)} placeholder="e.g. Mumbai, Delhi" /></label>
+                <button className="button button-orange search-submit" disabled={searching}>
+                  <Search size={15} /> {searching ? "Searching…" : isLiveProvider(provider) ? "Fetch latest releases" : "Build search link"}
+                </button>
               </div>
+
               <div className="filter-toolbar live-filter-row">
-                <label className="live-filter"><span>Indexed post date (Instagram only)</span><div className="paired-inputs"><input aria-label="Indexed post date from" type="date" disabled={provider !== "instagram"} value={dateFrom} onChange={(event) => setDateFrom(event.target.value)} /><span>to</span><input aria-label="Indexed post date to" type="date" disabled={provider !== "instagram"} value={dateTo} onChange={(event) => setDateTo(event.target.value)} /></div></label>
-                <div className="live-filter search-provider-note"><span>Source behavior</span><p>{provider === "musicbrainz" ? "Searches catalogue records by name, tags and area. Date and follower filters are unavailable; it does not search social posts." : provider === "instagram" ? "Opens Google results limited to public, indexed Instagram pages. Date operators apply to indexed pages, not verified releases; follower counts are manual." : provider === "youtube" ? "Opens YouTube's public search page. Review channel/video descriptions and use YouTube's own upload-date filters; follower ranges are manual." : "Opens Spotify's public artist and music search. Release announcements, date and follower filters are unavailable."}</p></div>
+                <label className="live-filter">
+                  <span>Release type</span>
+                  <select aria-label="Release type" value={releaseType} onChange={(event) => setReleaseType(event.target.value as ReleaseTypeFilter)}>
+                    <option value="">All types</option>
+                    <option value="single">Single / Track</option>
+                    <option value="album">Album</option>
+                    <option value="ep">EP</option>
+                    <option value="music-video">Music Video</option>
+                  </select>
+                </label>
+
+                <div className="live-filter date-filter-group">
+                  <span>Release / upload date range</span>
+                  <div className="paired-inputs">
+                    <input aria-label="Release date from" type="date" value={dateFrom} onChange={(event) => setDateFrom(event.target.value)} />
+                    <span>to</span>
+                    <input aria-label="Release date to" type="date" value={dateTo} onChange={(event) => setDateTo(event.target.value)} />
+                  </div>
+                  <div className="date-presets">
+                    <button type="button" onClick={() => applyDatePreset(7)}>Last 7 days</button>
+                    <button type="button" onClick={() => applyDatePreset(30)}>Last 30 days</button>
+                    <button type="button" onClick={() => applyDatePreset("year")}>This year</button>
+                    {(dateFrom || dateTo) && (
+                      <button type="button" onClick={() => applyDatePreset("clear")}>Clear dates</button>
+                    )}
+                  </div>
+                </div>
+
+                {!isLiveProvider(provider) && (
+                  <label className="live-filter checkbox-filter">
+                    <span>Region keyword</span>
+                    <span className="checkbox-inline">
+                      <input type="checkbox" checked={indiaFocus} onChange={(event) => setIndiaFocus(event.target.checked)} />
+                      Append &ldquo;India&rdquo; to query
+                    </span>
+                  </label>
+                )}
+
+                <div className="live-filter search-provider-note">
+                  <span>Source behavior</span>
+                  <p>{providerBehaviorNote(provider, mbMode)}</p>
+                </div>
               </div>
             </form>
 
             <div className="availability-note">
-              <strong>Search limits:</strong> Platform searches open in a new tab; this site does not scrape, collect or store platform results. Follower counts must be checked on the artist profile. The optional date range is only for Google-indexed Instagram pages—not verified release dates. Check each original post/video before contacting an artist.
+              <strong>Filter behavior:</strong> Comma-separated values work as OR filters (e.g. <code>indie pop, rap</code> or <code>Mumbai, Delhi</code>). <em>Community / language</em> filters by Indian language on JioSaavn, Indian Labels, MusicBrainz, and Apple Music; <em>City / area / state</em> filters Indian Record Labels, MusicBrainz, and Audius (streaming catalogs like Apple Music &amp; JioSaavn do not index artist cities on tracks).
             </div>
             {searchError && <p className="form-error search-error" role="alert">{searchError}</p>}
 
-            <div className="results-bar"><span>{provider === "musicbrainz" ? <><strong>{artists.length}</strong> {artists.length === 1 ? "artist found" : "artists found"}</> : <strong>{externalSearchUrl ? "Search ready" : "Choose a source"}</strong>}</span><span>{provider === "musicbrainz" && hasSearched ? `MusicBrainz catalogue: ${totalMatches.toLocaleString()} matching records · showing up to 100` : "Public platform search · no demo data"}</span></div>
-            {externalSearchUrl && (
+            <div className="results-bar">
+              <span>
+                {isLiveProvider(provider) ? (
+                  <><strong>{activeCount}</strong> {showingArtistsTable ? (activeCount === 1 ? "artist found" : "artists found") : (activeCount === 1 ? "release found" : "releases found")}</>
+                ) : (
+                  <strong>{externalSearch ? "Search ready" : "Choose a source"}</strong>
+                )}
+              </span>
+              <span>
+                {isLiveProvider(provider) && hasSearched
+                  ? `${providerNote || `${provider.toUpperCase()} live catalog`} · ${totalMatches.toLocaleString()} matches`
+                  : "Live Indian catalogs & platform searches · no demo data"}
+              </span>
+            </div>
+
+            {externalSearch && !isLiveProvider(provider) && (
               <div className="external-search-card">
-                <span className="external-search-icon">{provider === "youtube" ? <Youtube size={23} /> : provider === "instagram" ? <Instagram size={23} /> : <Music2 size={23} />}</span>
-                <div><strong>{provider === "instagram" ? "Search public Instagram posts" : provider === "youtube" ? "Search YouTube videos and channels" : "Search Spotify artists and music"}</strong><p>Text filters are included. Results open on {provider === "instagram" ? "Google (public Instagram pages)" : provider === "youtube" ? "YouTube" : "Spotify"}; follower counts must be checked on profiles.</p></div>
-                <a className="button button-dark" href={externalSearchUrl} target="_blank" rel="noopener noreferrer">Open search results <ArrowUpRight size={15} /></a>
+                <span className="external-search-icon">{providerIcon(provider)}</span>
+                <div>
+                  <strong>{providerDisplayTitle(provider)}</strong>
+                  <p className="query-preview">Query: <code>{externalSearch.queryPreview}</code></p>
+                  {externalSearch.appliedNotes.length > 0 && (
+                    <p>{externalSearch.appliedNotes.join(" ")}</p>
+                  )}
+                </div>
+                <div className="external-search-actions">
+                  <a className="button button-dark" href={externalSearch.primaryUrl} target="_blank" rel="noopener noreferrer">
+                    {externalSearch.primaryLabel} <ArrowUpRight size={15} />
+                  </a>
+                  {externalSearch.exactDateUrl && (
+                    <a className="button button-outline" href={externalSearch.exactDateUrl} target="_blank" rel="noopener noreferrer">
+                      {externalSearch.exactDateLabel} <ArrowUpRight size={15} />
+                    </a>
+                  )}
+                </div>
               </div>
             )}
-            {provider === "musicbrainz" && <div className="table-scroll">
-              <table>
-                <thead><tr><th>ARTIST</th><th>TYPE</th><th>ORIGIN AREA / COUNTRY</th><th>CATALOG TAGS</th><th>INSTAGRAM</th><th>YOUTUBE</th><th>SPOTIFY</th><th>CATALOG SOURCE</th></tr></thead>
-                <tbody>
-                  {provider === "musicbrainz" && artists.length ? artists.map((artist) => (
-                    <tr key={artist.id}>
-                      <td><div className="artist-cell"><span className="artist-avatar">{artist.name.split(/[\s—-]+/).filter(Boolean).map((part) => part[0]).slice(0, 2).join("").toUpperCase()}</span><div><strong>{artist.name}</strong><span>MusicBrainz artist record</span></div></div></td>
-                      <td><span className="cell-primary">{artist.type}</span></td>
-                      <td><strong className="cell-primary">{artist.location || "Not listed"}</strong><span className="cell-secondary">{artist.country || "Country not listed"}</span></td>
-                      <td><span className="tag-list">{artist.tags.length ? artist.tags.join(", ") : "No tags recorded"}</span></td>
-                      <td>{externalLink(artist.instagram, "Instagram")}</td>
-                      <td>{externalLink(artist.youtube, "YouTube")}</td>
-                      <td>{externalLink(artist.spotify, "Spotify")}</td>
-                      <td>{externalLink(artist.profileUrl, "MusicBrainz record")}</td>
+
+            {showingReleasesTable && (
+              <div className="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>RELEASE</th>
+                      <th>ARTIST</th>
+                      <th>TYPE</th>
+                      <th>RELEASE DATE</th>
+                      <th>GENRE / LABEL / LANG</th>
+                      <th>SOURCE</th>
+                      <th>PROMO OUTREACH</th>
                     </tr>
-                  )) : <tr><td className="empty-cell" colSpan={8}><div><Search size={22} /><strong>{searchError ? "Live search didn’t complete." : provider !== "musicbrainz" && externalSearchUrl ? "Search results opened separately." : provider === "musicbrainz" && hasSearched ? "No catalogue records matched." : "Ready to search."}</strong><span>{searchError ? "Check your connection and try again." : provider !== "musicbrainz" && externalSearchUrl ? "Open the search results above. This app does not import results from other platforms." : provider === "musicbrainz" && hasSearched ? "Try a broader artist, tag or area filter. The catalogue is community-maintained and incomplete." : "Choose a platform and filters, then select “Search live data” to continue."}</span></div></td></tr>}
-                </tbody>
-              </table>
-            </div>}
-            <div className="table-footnote"><ShieldCheck size={14} /> Search platform results yourself and verify profile, release date and source before outreach. MusicBrainz catalogue results are available only when that provider is selected. <a href="https://musicbrainz.org/doc/MusicBrainz_API" target="_blank" rel="noopener noreferrer">MusicBrainz API</a>.</div>
+                  </thead>
+                  <tbody>
+                    {releases.length > 0 ? releases.map((release) => (
+                      <tr key={`${release.platform}-${release.id}`}>
+                        <td>
+                          <div className="artist-cell">
+                            {safeUrl(release.artworkUrl) ? (
+                              <img className="release-cover" src={release.artworkUrl} alt="" loading="lazy" />
+                            ) : (
+                              <span className="artist-avatar">
+                                {release.title.split(/[\s—-]+/).filter(Boolean).map((part) => part[0]).slice(0, 2).join("").toUpperCase() || "♪"}
+                              </span>
+                            )}
+                            <div>
+                              <strong>{release.title}</strong>
+                              <span>{release.label ? `${release.label} · ${release.platform}` : release.platform}</span>
+                            </div>
+                          </div>
+                        </td>
+                        <td>
+                          {safeUrl(release.artistUrl) ? (
+                            <a className="table-link cell-primary" href={release.artistUrl} target="_blank" rel="noopener noreferrer">
+                              {release.artistName}<ArrowUpRight size={12} />
+                            </a>
+                          ) : (
+                            <span className="cell-primary">{release.artistName}</span>
+                          )}
+                          {typeof release.followers === "number" ? (
+                            <span className="cell-secondary">{release.followers.toLocaleString()} followers</span>
+                          ) : (
+                            <span className="cell-secondary">{release.location || "India"}</span>
+                          )}
+                        </td>
+                        <td><span className="release-type">{release.releaseType}</span></td>
+                        <td>
+                          <span className="cell-primary">{release.releaseDate || "Date unlisted"}</span>
+                        </td>
+                        <td>
+                          <span className="tag-list">
+                            {release.genreOrTags.length ? release.genreOrTags.join(", ") : "Not tagged"}
+                          </span>
+                        </td>
+                        <td>{externalLink(release.releaseUrl, release.platform)}</td>
+                        <td>
+                          <div className="outreach-links">
+                            <a className="table-link" href={artistInstagramSearchUrl(release.artistName)} target="_blank" rel="noopener noreferrer">
+                              Instagram <ArrowUpRight size={12} />
+                            </a>
+                            <a className="table-link" href={artistPromoContactSearchUrl(release.artistName)} target="_blank" rel="noopener noreferrer">
+                              Contact / Promo <ArrowUpRight size={12} />
+                            </a>
+                          </div>
+                        </td>
+                      </tr>
+                    )) : (
+                      <tr>
+                        <td className="empty-cell" colSpan={7}>
+                          <div>
+                            <Search size={22} />
+                            <strong>{searchError ? "Live search didn’t complete." : hasSearched ? "No releases matched those filters." : "Ready to find latest Indian releases."}</strong>
+                            <span>{searchError ? "Check the error above and try again." : hasSearched ? "Try clearing the artist filter, picking a wider date range, or switching to All Indian Sources." : "Click “Fetch latest releases” to pull recent Indian label, JioSaavn, and Apple Music releases."}</span>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {showingArtistsTable && (
+              <div className="table-scroll">
+                <table>
+                  <thead><tr><th>ARTIST</th><th>TYPE</th><th>ORIGIN AREA / COUNTRY</th><th>CATALOG TAGS</th><th>INSTAGRAM</th><th>YOUTUBE</th><th>SPOTIFY</th><th>CATALOG SOURCE</th></tr></thead>
+                  <tbody>
+                    {artists.length ? artists.map((artist) => (
+                      <tr key={artist.id}>
+                        <td><div className="artist-cell"><span className="artist-avatar">{artist.name.split(/[\s—-]+/).filter(Boolean).map((part) => part[0]).slice(0, 2).join("").toUpperCase()}</span><div><strong>{artist.name}</strong><span>MusicBrainz artist record</span></div></div></td>
+                        <td><span className="cell-primary">{artist.type}</span></td>
+                        <td><strong className="cell-primary">{artist.location || "Not listed"}</strong><span className="cell-secondary">{artist.country || "Country not listed"}</span></td>
+                        <td><span className="tag-list">{artist.tags.length ? artist.tags.join(", ") : "No tags recorded"}</span></td>
+                        <td>{externalLink(artist.instagram, "Instagram")}</td>
+                        <td>{externalLink(artist.youtube, "YouTube")}</td>
+                        <td>{externalLink(artist.spotify, "Spotify")}</td>
+                        <td>{externalLink(artist.profileUrl, "MusicBrainz record")}</td>
+                      </tr>
+                    )) : (
+                      <tr>
+                        <td className="empty-cell" colSpan={8}>
+                          <div>
+                            <Search size={22} />
+                            <strong>{searchError ? "Live search didn’t complete." : hasSearched ? "No catalogue records matched." : "Ready to search."}</strong>
+                            <span>{searchError ? "Check your connection and try again." : hasSearched ? "Try a broader artist, tag, date range, or area filter." : "Set your filters and click “Fetch latest releases”."}</span>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <div className="table-footnote">
+              <ShieldCheck size={14} /> Verify release dates, artist ownership, and official management/promo contacts on the source platform before outreach. Powered by official Indian label YouTube RSS feeds, JioSaavn, Apple Music India, and <a href="https://musicbrainz.org/doc/MusicBrainz_API" target="_blank" rel="noopener noreferrer">MusicBrainz API</a>.
+            </div>
           </section>
           <footer className="dashboard-footer"><a className="wordmark" href="#home" onClick={(event) => { event.preventDefault(); setScreen("home"); }}><span className="brand-mark"><Disc3 size={18} /></span>radar<span className="wordmark-period">.</span></a><span>Built for better first listens. © {new Date().getFullYear()} Radar</span><span>Research thoughtfully. Reach out respectfully.</span></footer>
         </main>
@@ -313,15 +772,15 @@ function Home({ onStart }: { onStart: () => void }) {
         <section className="intro-section" id="about">
           <div className="section-index">01 / THE IDEA</div>
           <div className="intro-content"><span className="eyebrow">A LITTLE LESS SEARCHING. A LOT MORE LISTENING.</span><h2>The next great<br />collaboration is<br /><span>already out there.</span></h2></div>
-          <div className="intro-aside"><p>Finding independent musicians and release announcements can mean searching across scattered social platforms and incomplete catalogues.</p><p>Radar helps you build a focused public search across YouTube, Instagram, Spotify and an optional artist catalogue—without scraping or inventing missing details.</p><a href="#how" className="underlined-link">How it works <ArrowDownRight size={15} /></a></div>
+          <div className="intro-aside"><p>Finding independent musicians and newly released Indian tracks can mean searching across scattered record labels, streaming platforms, and social feeds.</p><p>Radar pulls live latest releases across Indian record labels, JioSaavn, Apple Music India and MusicBrainz, and builds clean date-filtered searches across Gaana, Hungama, Wynk, YouTube, Spotify and Instagram.</p><a href="#how" className="underlined-link">How it works <ArrowDownRight size={15} /></a></div>
         </section>
 
         <section className="how-section" id="how">
-          <div className="how-heading"><div><span className="eyebrow">02 / YOUR NEW ROUTINE</span><h2>Good things<br />come into focus.</h2></div><p>Search the catalogue. Review the source.<br />Start with what’s actually available.</p></div>
+          <div className="how-heading"><div><span className="eyebrow">02 / YOUR NEW ROUTINE</span><h2>Good things<br />come into focus.</h2></div><p>Track fresh releases. Filter by date &amp; label.<br />Reach out early for promotional deals.</p></div>
           <div className="steps-grid">
-            <article className="step-card"><span className="step-number">01</span><div className="step-icon"><Search size={21} /></div><h3>Find your people.</h3><p>Filter by community, genre, city, state and follower range to find the artists that fit your brief.</p><span className="step-meta">COMMUNITY · SOUND · PLACE</span></article>
-            <article className="step-card"><span className="step-number">02</span><div className="step-icon"><Disc3 size={21} /></div><h3>Search where artists post.</h3><p>Open YouTube, Spotify and public web-indexed Instagram searches for artist and release keywords.</p><span className="step-meta">YOUTUBE · INSTAGRAM · SPOTIFY</span></article>
-            <article className="step-card"><span className="step-number">03</span><div className="step-icon"><ArrowUpRight size={21} /></div><h3>Make it personal.</h3><p>Keep profiles, official links and publicly shared contact details together. Reach out with context.</p><span className="step-meta">A THOUGHTFUL FIRST HELLO</span></article>
+            <article className="step-card"><span className="step-number">01</span><div className="step-icon"><Search size={21} /></div><h3>Track Indian releases.</h3><p>Pull newly released songs from Indian record labels, JioSaavn, and Apple Music India filtered by date, genre, and language.</p><span className="step-meta">LABELS · JIOSAAVN · APPLE MUSIC</span></article>
+            <article className="step-card"><span className="step-number">02</span><div className="step-icon"><Disc3 size={21} /></div><h3>Search Indian platforms.</h3><p>Launch clean, date-filtered searches on Gaana, Hungama, Wynk, YouTube, YouTube Music, Spotify, and Instagram.</p><span className="step-meta">GAANA · HUNGAMA · WYNK · YOUTUBE</span></article>
+            <article className="step-card"><span className="step-number">03</span><div className="step-icon"><ArrowUpRight size={21} /></div><h3>Pitch promo deals early.</h3><p>Jump from each latest release straight to the artist&rsquo;s Instagram or booking contact search to start a promotional conversation.</p><span className="step-meta">A THOUGHTFUL FIRST HELLO</span></article>
           </div>
         </section>
 
